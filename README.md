@@ -8,8 +8,6 @@
 
 اگر مهراذان به کارتان آمد، با یک **ستاره ⭐** در گیت‌هاب نشان بدهید تا پیدا کردنش برای دیگران هم آسان‌تر شود. اگر مشکلی دیدید، نسخهٔ ویندوز و شرح آن را در [Issues](../../issues) بنویسید.
 
-توسعه‌دهندهٔ مهراذان **بابک صفابهار** است.
-
 ## امکانات
 
 | قابلیت | در مهراذان |
@@ -59,8 +57,6 @@ Copy-Item assets target/release/ -Recurse -Force
 
 ## English
 
-Developed by **بابک صفابهار**.
-
 **MehrAzan is a lightweight, offline Shi'a adhan clock and Solar Hijri calendar for Windows 10/11 x64.** Hover over the Windows taskbar clock to see the Persian date and the next adhan. Open the crescent tray icon for a Persian month view with prayer times for any selected day.
 
 The app implements the Tehran calculation convention of the University of Tehran's Institute of Geophysics. It schedules the dawn, noon, and maghrib adhan and includes a recording in the Maahur tradition. Configure audio, volume, alerts, and reminders per prayer. Choose an Iranian city or enter coordinates and an IANA time zone. The app runs locally with a native Rust and Win32 interface.
@@ -68,3 +64,5 @@ The app implements the Tehran calculation convention of the University of Tehran
 [Download the Windows x64 ZIP](../../releases/latest), extract it, and run `mehr-azan.exe`. Keep the `assets` directory beside the executable. If automatic taskbar clock detection misses your clock, use the clock-position option in Settings and follow its three-second calibration prompt.
 
 If MehrAzan earns a place on your taskbar, **give it a ⭐ on GitHub** so other people can discover it. [Report a bug or suggest an improvement](../../issues).
+
+<sub>توسعه‌دهنده · بابک صفابهار</sub>

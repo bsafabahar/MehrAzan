@@ -1,0 +1,21 @@
+name: Windows build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist
+          Copy-Item target/release/mehr-azan.exe,README.md,LICENSE,THIRD-PARTY-NOTICES.txt dist
+          Copy-Item assets dist -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MehrAzan-Windows-x64
+          path: dist/

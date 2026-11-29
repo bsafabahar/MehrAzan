@@ -4,6 +4,7 @@ use crate::{
     clock,
     config::Config,
     scheduler::{self, Event},
+    skin,
     solar::{NAMES, SLOTS},
     ui::{self, wide},
 };
@@ -22,7 +23,7 @@ use windows_sys::Win32::{
     UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
 };
 
-fn now_utc() -> DateTime<Utc> {
+pub(crate) fn now_utc() -> DateTime<Utc> {
     std::time::SystemTime::now().into()
 }
 
@@ -51,9 +52,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         return 0;
     }
     match m {
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => ui::static_color(w as HDC),
+        WM_PAINT => {
+            skin::paint(h);
+            0
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
+            skin::control_color(h, l as HWND, w as HDC, m == WM_CTLCOLOREDIT)
+        }
         WM_DRAWITEM => {
-            ui::draw_button(&*(l as *const _));
+            skin::draw_button(&*(l as *const _));
             1
         }
         TRAY => {
@@ -343,7 +350,7 @@ impl App {
     }
     unsafe fn command(&mut self, h: HWND, w: usize) {
         let id = (w & 65535) as i32;
-        let notification = w >> 16;
+        let notification = ((w >> 16) & 65535) as u32;
         if h == self.h && notification == 0 {
             match id {
                 50 => self.action(1),
@@ -354,6 +361,7 @@ impl App {
         } else if h == self.form {
             match (id, notification) {
                 (10, 1) => ui::city(h),
+                (11..=13, EN_CHANGE) => ui::location_status(h),
                 (30, 0) => {
                     let result = ui::read(h).and_then(|mut c| {
                         c.clock_anchor = self.draft_anchor;
@@ -535,7 +543,7 @@ pub unsafe fn run() {
     wc.lpszClassName = class.as_ptr();
     wc.hInstance = GetModuleHandleW(null());
     wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-    wc.hbrBackground = ui::surface();
+    wc.hbrBackground = skin::canvas();
     if RegisterClassW(&wc) == 0 {
         return;
     }

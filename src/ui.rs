@@ -1,7 +1,7 @@
 use crate::{
     calendar,
     config::{Config, CITIES},
-    solar,
+    skin, solar,
 };
 use chrono::{Days, NaiveDate};
 use std::{
@@ -10,51 +10,90 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::Gdi::*,
+    Graphics::{
+        Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND},
+        Gdi::*,
+    },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Controls::Dialogs::*, HiDpi::GetDpiForSystem, Shell::ShellExecuteW, WindowsAndMessaging::*,
+        Controls::{Dialogs::*, EM_SETMARGINS},
+        HiDpi::GetDpiForSystem,
+        Shell::ShellExecuteW,
+        WindowsAndMessaging::*,
     },
 };
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
-pub fn px(v: i32) -> i32 {
-    (v * unsafe { GetDpiForSystem() } as i32 + 48) / 96
-}
-pub const INK: u32 = 0x00243a29;
-const GREEN: u32 = 0x00535718;
-const SOFT: u32 = 0x00e7eee3;
-const SURFACE: u32 = 0x00f6f7f3;
-const HEIGHT: i32 = 666;
-const WIDTH: i32 = 668;
+const WIDTH: i32 = 780;
+const HEIGHT: i32 = 644;
 const SS_CENTER: u32 = 1;
 const SS_START: u32 = 0;
 const PROJECT_URL: &str = include_str!("project_url.in");
 const PROJECT_SEARCH_URL: &str = "https://github.com/search?q=MehrAzan&type=repositories";
 
-pub fn surface() -> HBRUSH {
-    static BRUSH: OnceLock<usize> = OnceLock::new();
-    *BRUSH.get_or_init(|| unsafe { CreateSolidBrush(SURFACE) as usize }) as HBRUSH
+pub fn px(value: i32) -> i32 {
+    static SCALE: OnceLock<f64> = OnceLock::new();
+    let scale = SCALE.get_or_init(|| unsafe {
+        let preferred = f64::from(GetDpiForSystem().max(96)) / 96.0;
+        let mut work: RECT = std::mem::zeroed();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0) == 0 {
+            return preferred;
+        }
+        // Keep the action row and footer on-screen on short, scaled displays.
+        preferred
+            .min(f64::from(work.right - work.left - 16) / f64::from(WIDTH + 20))
+            .min(f64::from(work.bottom - work.top - 12) / f64::from(HEIGHT + 44))
+            .max(0.4)
+    });
+    (f64::from(value) * scale).round() as i32
 }
 
+const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Vazirmatn-Tabular-Regular.ttf");
+const FONT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Vazirmatn-Tabular-SemiBold.ttf");
+
 pub fn font(size: i32) -> HFONT {
-    static BODY: OnceLock<usize> = OnceLock::new();
-    static HEADING: OnceLock<usize> = OnceLock::new();
-    static TITLE: OnceLock<usize> = OnceLock::new();
-    let cache = match size {
-        25 => &TITLE,
-        18 => &HEADING,
-        _ => &BODY,
+    static LOADED: OnceLock<bool> = OnceLock::new();
+    static FONTS: [OnceLock<usize>; 8] = [const { OnceLock::new() }; 8];
+    let style = match size {
+        12 => 0,
+        13 => 1,
+        14 => 2,
+        15 => 3,
+        18 => 4,
+        20 => 5,
+        24 => 6,
+        30 => 7,
+        _ => 3,
     };
-    *cache.get_or_init(|| unsafe {
+    *FONTS[style].get_or_init(|| unsafe {
+        let loaded = *LOADED.get_or_init(|| {
+            [FONT_REGULAR, FONT_SEMIBOLD]
+                .into_iter()
+                .map(|bytes| {
+                    let mut count = 0;
+                    !AddFontMemResourceEx(
+                        bytes.as_ptr().cast(),
+                        bytes.len() as u32,
+                        null(),
+                        &mut count,
+                    )
+                    .is_null()
+                })
+                .fold(true, |all, valid| all & valid)
+        });
+        let family = match (loaded, size >= 18) {
+            (true, true) => "Vazirmatn MehrAzan Semibold",
+            (true, false) => "Vazirmatn MehrAzan",
+            _ => "Segoe UI",
+        };
         CreateFontW(
             -px(size),
             0,
             0,
             0,
-            if size >= 18 { 700 } else { 400 },
+            if size >= 18 { 600 } else { 400 },
             0,
             0,
             0,
@@ -63,11 +102,10 @@ pub fn font(size: i32) -> HFONT {
             0,
             CLEARTYPE_QUALITY as u32,
             0,
-            wide("Tahoma").as_ptr(),
+            wide(family).as_ptr(),
         ) as usize
     }) as HFONT
 }
-
 pub unsafe fn center(h: HWND) {
     let mut cursor: POINT = std::mem::zeroed();
     GetCursorPos(&mut cursor);
@@ -142,71 +180,19 @@ pub unsafe fn show_clock_tip(tip: HWND, point: POINT, text: &str, date_only: boo
         ) != 0
 }
 
-pub unsafe fn static_color(dc: HDC) -> isize {
-    SetTextColor(dc, INK);
-    SetBkMode(dc, TRANSPARENT as i32);
-    surface() as isize
-}
-
-pub unsafe fn draw_button(data: &windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT) {
-    use windows_sys::Win32::UI::Controls::{ODS_FOCUS, ODS_SELECTED};
-    let dc = data.hDC;
-    let rect = data.rcItem;
-    let id = data.CtlID;
-    let primary = GetWindowLongPtrW(data.hwndItem, GWLP_USERDATA) == 1 || id == 30;
-    let pressed = data.itemState & ODS_SELECTED != 0;
-    let color = if primary {
-        GREEN
-    } else if pressed {
-        0x00d9e6d3
-    } else {
-        SOFT
-    };
-    FillRect(dc, &rect, surface());
-    let brush = CreateSolidBrush(color);
-    let old_brush = SelectObject(dc, brush);
-    let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    RoundRect(
-        dc,
-        rect.left,
-        rect.top,
-        rect.right,
-        rect.bottom,
-        px(11),
-        px(11),
-    );
-    SelectObject(dc, old_pen);
-    SelectObject(dc, old_brush);
-    DeleteObject(brush);
-    let old_font = SelectObject(dc, font(15));
-    SetTextColor(dc, if primary { 0x00ffffff } else { INK });
-    SetBkMode(dc, TRANSPARENT as i32);
-    let mut text = [0u16; 180];
-    let len = GetWindowTextW(data.hwndItem, text.as_mut_ptr(), text.len() as i32);
-    let mut bounds = rect;
-    DrawTextW(
-        dc,
-        text.as_mut_ptr(),
-        len,
-        &mut bounds,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_RTLREADING | DT_NOPREFIX,
-    );
-    if data.itemState & ODS_FOCUS != 0 {
-        InflateRect(&mut bounds, -px(3), -px(3));
-        DrawFocusRect(dc, &bounds);
-    }
-    SelectObject(dc, old_font);
-}
-
-unsafe fn active(h: HWND, id: i32, enabled: bool) {
+unsafe fn selected(h: HWND, id: i32, bits: isize) {
     let control = GetDlgItem(h, id);
-    SetWindowLongPtrW(control, GWLP_USERDATA, isize::from(enabled));
+    let state = GetWindowLongPtrW(control, GWLP_USERDATA);
+    SetWindowLongPtrW(
+        control,
+        GWLP_USERDATA,
+        (state & !(skin::ACTIVE | skin::TODAY)) | bits,
+    );
     InvalidateRect(control, null(), 0);
 }
-
 pub unsafe fn select_tab(h: HWND, settings: bool) {
-    active(h, 50, !settings);
-    active(h, 51, settings);
+    selected(h, 50, isize::from(!settings));
+    selected(h, 51, isize::from(settings));
 }
 pub unsafe fn set(h: HWND, id: i32, s: &str) {
     SetDlgItemTextW(h, id, wide(s).as_ptr());
@@ -254,16 +240,22 @@ pub unsafe fn window() -> HWND {
         GetModuleHandleW(null()),
         null(),
     );
-    heading(h, "مهراذان", -1, 26, 12, 260, 36, 25);
-    label(h, "اوقات شرعی به روش دانشگاه تهران", 26, 52, 280);
-    button(h, 50, "تقویم", 402, 28, 110);
-    button(h, 51, "تنظیمات", 522, 28, 118);
-    label(h, "توسعه‌دهنده · بابک صفابهار", 26, 623, 290);
+    DwmSetWindowAttribute(
+        h,
+        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+        (&DWMWCP_ROUND as *const i32).cast(),
+        std::mem::size_of::<i32>() as u32,
+    );
+    heading(h, "مهراذان", -1, 24, 12, 330, 40, 30);
+    styled_label(h, "اوقات شرعی به روش دانشگاه تهران", 55, 24, 52, 350, 14);
+    button(h, 50, "تقویم", 522, 30, 112);
+    button(h, 51, "تنظیمات", 638, 30, 114);
+    styled_label(h, "توسعه‌دهنده · بابک صفابهار", 54, 24, 618, 300, 12);
     let url = PROJECT_URL.trim();
     let link_label = url
         .strip_prefix("https://")
         .unwrap_or("جست‌وجوی مهراذان در GitHub");
-    button(h, 53, link_label, 330, 616, 310);
+    button(h, 53, link_label, 510, 611, 246);
     h
 }
 
@@ -284,21 +276,23 @@ pub unsafe fn open_project(h: HWND) {
     );
 }
 
-unsafe fn panel(parent: HWND) -> HWND {
-    CreateWindowExW(
+unsafe fn panel(parent: HWND, kind: isize) -> HWND {
+    let panel = CreateWindowExW(
         WS_EX_LAYOUTRTL | WS_EX_CONTROLPARENT,
         wide("MehrAzanWindow").as_ptr(),
         null(),
         WS_CHILD | WS_CLIPCHILDREN,
-        px(12),
+        px(24),
         px(88),
-        px(644),
-        px(520),
+        px(732),
+        px(512),
         parent,
         null_mut(),
         GetModuleHandleW(null()),
         null(),
-    )
+    );
+    SetWindowLongPtrW(panel, GWLP_USERDATA, kind);
+    panel
 }
 #[allow(clippy::too_many_arguments)]
 unsafe fn item(
@@ -337,7 +331,11 @@ unsafe fn item(
     c
 }
 unsafe fn label(h: HWND, text: &str, x: i32, y: i32, w: i32) {
-    item(h, "STATIC", text, -1, x, y, w, 24, SS_START);
+    styled_label(h, text, -1, x, y, w, 14);
+}
+
+unsafe fn styled_label(h: HWND, text: &str, id: i32, x: i32, y: i32, w: i32, size: i32) {
+    heading(h, text, id, x, y, w, 23, size);
 }
 #[allow(clippy::too_many_arguments)]
 unsafe fn heading(
@@ -353,21 +351,29 @@ unsafe fn heading(
     let control = item(h, "STATIC", text, id, x, y, width, height, SS_START);
     SendMessageW(control, WM_SETFONT, font(size) as usize, 1);
 }
-unsafe fn edit(h: HWND, id: i32, text: &str, x: i32, y: i32, w: i32) {
-    item(
+unsafe fn edit(h: HWND, id: i32, text: &str, x: i32, y: i32, w: i32, centered: bool) {
+    let control = item(
         h,
         "EDIT",
         text,
         id,
-        x,
-        y,
-        w,
-        24,
-        WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
+        x + 6,
+        y + 4,
+        w - 12,
+        22,
+        WS_TABSTOP | ES_AUTOHSCROLL as u32 | if centered { ES_CENTER as u32 } else { 0 },
     );
+    skin::style_edit(control);
+    SendMessageW(control, EM_SETMARGINS, 3, (px(6) << 16 | px(6)) as isize);
 }
+
 unsafe fn button(h: HWND, id: i32, text: &str, x: i32, y: i32, w: i32) {
-    item(
+    owner_button(h, id, text, x, y, w, 33);
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn owner_button(h: HWND, id: i32, text: &str, x: i32, y: i32, w: i32, height: i32) {
+    let control = item(
         h,
         "BUTTON",
         text,
@@ -375,9 +381,10 @@ unsafe fn button(h: HWND, id: i32, text: &str, x: i32, y: i32, w: i32) {
         x,
         y,
         w,
-        29,
+        height,
         WS_TABSTOP | BS_OWNERDRAW as u32,
     );
+    skin::style_button(control);
 }
 unsafe fn check(h: HWND, id: i32, text: &str, x: i32, y: i32, w: i32, value: bool) {
     item(
@@ -394,7 +401,7 @@ unsafe fn check(h: HWND, id: i32, text: &str, x: i32, y: i32, w: i32, value: boo
     msg(h, id, BM_SETCHECK, value as usize, 0);
 }
 unsafe fn combo(h: HWND, id: i32, choices: &[&str], selected: usize, x: i32, y: i32, w: i32) {
-    item(
+    let control = item(
         h,
         "COMBOBOX",
         "",
@@ -408,105 +415,158 @@ unsafe fn combo(h: HWND, id: i32, choices: &[&str], selected: usize, x: i32, y: 
     for s in choices {
         msg(h, id, CB_ADDSTRING, 0, wide(s).as_ptr() as isize);
     }
+    msg(h, id, CB_SETITEMHEIGHT, usize::MAX, px(25) as isize);
     msg(h, id, CB_SETCURSEL, selected, 0);
+    skin::style_combo(control);
 }
+fn display_number(value: impl ToString) -> String {
+    calendar::digits(value).replace('.', "٫").replace('-', "−")
+}
+
 pub unsafe fn city(h: HWND) {
     let i = msg(h, 10, CB_GETCURSEL, 0, 0);
     if i > 0 {
         let (_, lat, lon) = CITIES[i as usize - 1];
-        set(h, 11, &lat.to_string());
-        set(h, 12, &lon.to_string());
+        set(h, 11, &display_number(lat));
+        set(h, 12, &display_number(lon));
         set(h, 13, "Asia/Tehran");
     }
+    location_status(h);
 }
+
+pub unsafe fn location_status(h: HWND) {
+    let lat = number::<f64>(h, 11).is_ok_and(|n| (-90.0..=90.0).contains(&n));
+    let lon = number::<f64>(h, 12).is_ok_and(|n| (-180.0..=180.0).contains(&n));
+    let zone = get(h, 13).trim().parse::<chrono_tz::Tz>().is_ok();
+    let notice = match (lat, lon, zone) {
+        (true, true, true) => "",
+        (true, true, false) => "منطقه زمانی نامشخص است",
+        (false, true, true) => "عرض جغرافیایی نامشخص است",
+        (true, false, true) => "طول جغرافیایی نامشخص است",
+        _ => "مکان یا منطقه زمانی نامشخص است",
+    };
+    set(h, 35, notice);
+}
+
 pub unsafe fn settings(parent: HWND, c: &Config) -> HWND {
-    let h = panel(parent);
-    let mut cities = vec!["مختصات دلخواه"];
+    let h = panel(parent, skin::SETTINGS);
+    let mut cities = vec!["نامشخص / مختصات دلخواه"];
     cities.extend(CITIES.iter().map(|v| v.0));
     let current = CITIES
         .iter()
         .position(|v| v.1 == c.lat && v.2 == c.lon && c.timezone == "Asia/Tehran")
         .map_or(0, |i| i + 1);
-    heading(h, "مکان و منطقهٔ زمانی", -1, 16, 12, 600, 28, 18);
-    for (s, x, w) in [
-        ("شهر", 16, 150),
-        ("عرض", 180, 90),
-        ("طول", 280, 90),
-        ("منطقهٔ زمانی", 380, 225),
+    heading(h, "مکان و منطقه زمانی", -1, 18, 9, 320, 29, 18);
+    styled_label(h, "", 35, 360, 13, 354, 13);
+    for (caption, x, width) in [
+        ("شهر", 18, 164),
+        ("عرض", 194, 132),
+        ("طول", 338, 132),
+        ("منطقه زمانی", 482, 232),
     ] {
-        label(h, s, x, 42, w);
+        label(h, caption, x, 37, width);
     }
-    combo(h, 10, &cities, current, 16, 65, 150);
-    edit(h, 11, &c.lat.to_string(), 180, 65, 90);
-    edit(h, 12, &c.lon.to_string(), 280, 65, 90);
-    edit(h, 13, &c.timezone, 380, 65, 230);
-    heading(h, "پخش و یادآوری اذان", -1, 16, 108, 600, 28, 18);
-    for (s, x, w) in [
-        ("نوبت", 16, 64),
-        ("حالت", 82, 96),
-        ("صدا ٪", 183, 47),
-        ("دقیقه قبل", 238, 62),
-        ("فایل صوتی", 308, 215),
+    combo(h, 10, &cities, current, 18, 61, 164);
+    edit(h, 11, &display_number(c.lat), 194, 61, 132, true);
+    edit(h, 12, &display_number(c.lon), 338, 61, 132, true);
+    edit(h, 13, &c.timezone, 482, 61, 232, false);
+
+    heading(h, "پخش و یادآوری اذان", -1, 18, 119, 680, 28, 18);
+    for (caption, x, width) in [
+        ("نوبت", 18, 84),
+        ("حالت", 108, 126),
+        ("دقیقه قبل", 246, 84),
+        ("٪ صدا", 342, 68),
+        ("فایل صوتی", 422, 152),
     ] {
-        label(h, s, x, 142, w);
+        label(h, caption, x, 148, width);
     }
     for (i, slot) in c.slots.iter().enumerate() {
-        let y = 165 + i as i32 * 38;
+        let y = 173 + i as i32 * 36;
         let id = 100 + i as i32 * 10;
-        label(h, solar::NAMES[solar::SLOTS[i]], 16, y + 3, 65);
+        label(h, solar::NAMES[solar::SLOTS[i]], 18, y + 5, 84);
         combo(
             h,
             id,
             &["خاموش", "فقط اعلان", "پخش اذان"],
             slot.mode as usize,
-            82,
+            108,
             y,
-            94,
+            126,
         );
-        edit(h, id + 1, &slot.volume.to_string(), 183, y, 45);
-        edit(h, id + 2, &slot.reminder.to_string(), 238, y, 60);
-        edit(h, id + 3, &slot.file, 308, y, 183);
-        button(h, id + 4, "فایل…", 498, y, 48);
-        button(h, id + 5, "پخش", 552, y, 53);
+        edit(h, id + 2, &display_number(slot.reminder), 246, y, 84, true);
+        edit(h, id + 1, &display_number(slot.volume), 342, y, 68, true);
+        edit(h, id + 3, &slot.file, 422, y, 150, false);
+        button(h, id + 4, "فایل…", 582, y - 1, 62);
+        button(h, id + 5, "پخش", 652, y - 1, 62);
     }
-    heading(h, "اصلاح دقیقه‌ای اوقات شرعی", -1, 16, 285, 610, 28, 18);
-    for (i, n) in solar::NAMES.iter().enumerate() {
-        let x = 16 + i as i32 * 100;
-        label(h, n, x, 315, 98);
-        edit(h, 200 + i as i32, &c.adjust[i].to_string(), x, 338, 85);
+
+    heading(h, "اصلاح دقیقه‌ای اوقات شرعی", -1, 18, 306, 680, 28, 18);
+    for (i, caption) in [
+        "اذان صبح",
+        "طلوع آفتاب",
+        "اذان ظهر",
+        "غروب آفتاب",
+        "اذان مغرب",
+        "نیمه‌شب",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let x = 18 + i as i32 * 117;
+        label(h, caption, x, 333, 106);
+        edit(
+            h,
+            200 + i as i32,
+            &display_number(c.adjust[i]),
+            x,
+            357,
+            106,
+            true,
+        );
     }
-    check(h, 20, "تقویم روی ساعت ویندوز", 16, 384, 195, c.hover);
-    check(h, 21, "فقط تاریخ در متن شناور", 217, 384, 190, c.date_only);
-    check(h, 22, "اجرا با ورود به ویندوز", 413, 384, 195, c.startup);
-    button(h, 30, "ذخیره", 16, 434, 95);
-    button(h, 31, "انصراف", 118, 434, 90);
-    button(h, 32, "توقف صدا", 220, 434, 95);
-    button(h, 33, "تعیین جای ساعت با مکث ۳ ثانیه", 328, 434, 280);
-    item(
+
+    check(h, 20, "تقویم روی ساعت ویندوز", 18, 408, 222, c.hover);
+    check(h, 21, "فقط تاریخ در متن شناور", 255, 408, 223, c.date_only);
+    check(h, 22, "اجرا با ورود به ویندوز", 493, 408, 216, c.startup);
+    button(h, 30, "ذخیره", 18, 436, 96);
+    button(h, 31, "انصراف", 123, 436, 96);
+    button(h, 32, "توقف صدا", 228, 436, 112);
+    button(h, 33, "تعیین جای ساعت با مکث ۳ ثانیه", 350, 436, 248);
+    styled_label(
         h,
-        "STATIC",
         "یادآوری صفر یعنی خاموش. برای صدای ماهور، کادر فایل را خالی بگذارید.",
-        34,
-        16,
-        476,
-        606,
-        38,
-        SS_START,
+        57,
+        18,
+        470,
+        695,
+        13,
     );
+    styled_label(h, "", 34, 18, 489, 695, 13);
+    location_status(h);
     h
 }
 fn number<T: std::str::FromStr>(h: HWND, id: i32) -> Result<T, String> {
-    let s = get(h, id)
+    parse_number(&get(h, id))
+}
+
+fn parse_number<T: std::str::FromStr>(value: &str) -> Result<T, String> {
+    let s = value
         .trim()
         .chars()
         .map(|c| match c {
             '۰'..='۹' => char::from_u32('0' as u32 + c as u32 - '۰' as u32).unwrap(),
+            '٠'..='٩' => char::from_u32('0' as u32 + c as u32 - '٠' as u32).unwrap(),
             '٫' => '.',
             '−' => '-',
             _ => c,
         })
         .collect::<String>();
-    s.parse().map_err(|_| "عدد معتبر وارد کنید.".into())
+    if s.is_empty() {
+        return Err("نامشخص: مقدار عددی را وارد کنید.".into());
+    }
+    s.parse()
+        .map_err(|_| "نامشخص: مقدار عددی معتبر وارد کنید.".into())
 }
 pub unsafe fn read(h: HWND) -> Result<Config, String> {
     let checked = |id| msg(h, id, BM_GETCHECK, 0, 0) == 1;
@@ -550,46 +610,44 @@ pub unsafe fn browse(h: HWND, id: i32) {
     }
 }
 pub unsafe fn calendar_panel(parent: HWND) -> HWND {
-    let h = panel(parent);
-    heading(h, "", 43, 16, 18, 338, 36, 25);
-    button(h, 40, "ماه پیش", 16, 65, 94);
-    button(h, 41, "ماه بعد", 119, 65, 94);
-    button(h, 42, "امروز", 222, 65, 90);
+    let h = panel(parent, skin::CALENDAR);
+    heading(h, "", 43, 20, 18, 374, 42, 24);
+    button(h, 40, "ماه پیش", 20, 68, 104);
+    button(h, 41, "ماه بعد", 132, 68, 104);
+    button(h, 42, "امروز", 244, 68, 98);
+
     for (i, name) in ["ش", "ی", "د", "س", "چ", "پ", "ج"].iter().enumerate() {
         item(
             h,
             "STATIC",
             name,
             -1,
-            16 + i as i32 * 49,
-            119,
-            44,
-            25,
+            20 + i as i32 * 54,
+            132,
+            48,
+            21,
             SS_CENTER,
         );
     }
     for i in 0..42 {
-        item(
+        owner_button(
             h,
-            "BUTTON",
-            "",
             300 + i,
-            16 + (i % 7) * 49,
-            148 + (i / 7) * 44,
-            44,
-            38,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
+            "",
+            20 + (i % 7) * 54,
+            162 + (i / 7) * 47,
+            48,
+            41,
         );
     }
-    heading(h, "اوقات شرعی", -1, 383, 25, 235, 32, 18);
-
-    item(h, "STATIC", "", 44, 383, 62, 235, 28, SS_START);
+    heading(h, "اوقات شرعی", -1, 448, 20, 262, 33, 20);
+    styled_label(h, "", 44, 448, 58, 262, 14);
     for (i, name) in solar::NAMES.iter().enumerate() {
-        let y = 116 + i as i32 * 44;
-        label(h, name, 383, y, 139);
-        heading(h, "", 450 + i as i32, 524, y - 3, 92, 29, 18);
+        let y = 118 + i as i32 * 44;
+        label(h, name, 448, y + 4, 145);
+        heading(h, "", 450 + i as i32, 594, y, 116, 30, 18);
     }
-    button(h, 52, "توقف صدا", 383, 398, 115);
+    button(h, 52, "توقف صدا", 448, 416, 113);
     h
 }
 pub unsafe fn draw_month(h: HWND, date: NaiveDate, c: &Config) {
@@ -599,6 +657,7 @@ pub unsafe fn draw_month(h: HWND, date: NaiveDate, c: &Config) {
     };
     let first = calendar::first(y, m).unwrap();
     let offset = (first.weekday().num_days_from_monday() + 2) % 7;
+    let today = crate::app::now_utc().with_timezone(&c.zone()).date_naive();
     set(
         h,
         43,
@@ -612,15 +671,31 @@ pub unsafe fn draw_month(h: HWND, date: NaiveDate, c: &Config) {
         ShowWindow(GetDlgItem(h, id), if visible { SW_SHOW } else { SW_HIDE });
         if visible {
             set(h, id, &calendar::digits(d + 1));
-            active(h, id, day == date);
+
+            let selection = if day == date {
+                skin::ACTIVE
+            } else if day == today {
+                skin::TODAY
+            } else {
+                0
+            };
+            selected(h, id, selection);
         }
     }
     set(h, 44, &calendar::label(date));
     for (i, time) in solar::times(date, c).into_iter().enumerate() {
         let display = time
             .map(|t| calendar::digits(t.with_timezone(&c.zone()).format("%H:%M")))
-            .unwrap_or_else(|| "—".into());
-        set(h, 450 + i as i32, &display);
+            .unwrap_or_else(|| "داده موجود نیست".into());
+        let id = 450 + i as i32;
+        msg(
+            h,
+            id,
+            WM_SETFONT,
+            font(if time.is_some() { 18 } else { 13 }) as usize,
+            1,
+        );
+        set(h, id, &display);
     }
 }
 
@@ -649,4 +724,44 @@ fn clock_tip_shows_persian_date_above_the_taskbar() {
         assert!(bounds.bottom <= monitor.rcWork.bottom);
         DestroyWindow(tip);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn win32_uses_vazirmatn_with_tabular_persian_digits() {
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        assert!(!dc.is_null());
+        for (size, expected) in [
+            (15, "Vazirmatn MehrAzan"),
+            (18, "Vazirmatn MehrAzan Semibold"),
+        ] {
+            let old = SelectObject(dc, font(size));
+            let mut name = [0u16; 64];
+            GetTextFaceW(dc, name.len() as i32, name.as_mut_ptr());
+            let end = name.iter().position(|&v| v == 0).unwrap();
+            assert_eq!(String::from_utf16_lossy(&name[..end]), expected);
+            let widths = ('۰'..='۹')
+                .map(|c| {
+                    let mut bounds: SIZE = std::mem::zeroed();
+                    GetTextExtentPoint32W(dc, &[c as u16] as *const u16, 1, &mut bounds);
+                    bounds.cx
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                widths[0] > 0 && widths.iter().all(|&v| v == widths[0]),
+                "{widths:?}"
+            );
+            SelectObject(dc, old);
+        }
+        DeleteDC(dc);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn localized_numeric_inputs_round_trip() {
+    assert_eq!(parse_number::<f64>("−۳۵٫۶۸۹۲"), Ok(-35.6892));
+    assert_eq!(parse_number::<u32>("٥٠"), Ok(50));
+    assert!(parse_number::<u32>("").unwrap_err().contains("نامشخص"));
 }
